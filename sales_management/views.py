@@ -47,6 +47,137 @@ class PaymentViewSet(viewsets.ModelViewSet):
     serializer_class = PaymentSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    @action(detail=True, methods=['post'])
+    def refund(self, request, pk=None):
+        """
+        Process a refund for a payment.
+        """
+        import logging
+        logger = logging.getLogger(__name__)
+        
+        try:
+            logger.info("=" * 80)
+            logger.info(f"[REFUND] Starting refund process for payment ID: {pk}")
+            logger.info(f"[REFUND] Request data: {request.data}")
+            logger.info(f"[REFUND] Request user: {request.user} (ID: {request.user.id if request.user.is_authenticated else 'not authenticated'})")
+            
+            # Get the payment object with related fields
+            payment = Payment.objects.select_related('sale').get(pk=pk)
+            logger.info(f"[REFUND] Found payment - ID: {payment.payment_id}, Status: {payment.status}, "
+                       f"Amount: {payment.amount}, Sale ID: {payment.sale_id if payment.sale else 'None'}")
+            
+            # Check if payment is already refunded
+            if payment.status == 'REFUNDED':
+                error_msg = f'Payment {payment.payment_id} has already been refunded.'
+                logger.warning(f"[REFUND] {error_msg}")
+                return Response(
+                    {'detail': error_msg},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            
+            # Get the refund amount (default to full amount if not specified)
+            refund_amount = request.data.get('amount')
+            if refund_amount is None:
+                refund_amount = str(payment.amount)
+                logger.info(f"[REFUND] No amount specified, using full amount: {refund_amount}")
+            
+            try:
+                # Convert to float, handling both comma and dot decimal separators
+                refund_amount = float(str(refund_amount).replace(',', '.'))
+                payment_amount = float(payment.amount)
+                logger.info(f"[REFUND] Processed refund amount: {refund_amount}")
+                
+                # Define a small epsilon for floating point comparison
+                EPSILON = 0.01
+                
+                if refund_amount <= 0:
+                    error_msg = f'Refund amount must be greater than 0. Got: {refund_amount}'
+                    logger.error(f"[REFUND] {error_msg}")
+                    raise ValueError(error_msg)
+                    
+                # Use math.isclose for floating point comparison with tolerance
+                if refund_amount > (payment_amount + EPSILON):
+                    error_msg = f'Refund amount ({refund_amount}) cannot exceed original payment amount ({payment_amount})'
+                    logger.error(f"[REFUND] {error_msg}")
+                    raise ValueError(error_msg)
+                    
+            except (ValueError, TypeError) as e:
+                error_msg = f'Invalid refund amount: {str(e)}. Please provide a valid number.'
+                logger.error(f"[REFUND] {error_msg}")
+                return Response(
+                    {'detail': error_msg},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            
+            logger.info(f"[REFUND] Creating refund record for payment {payment.payment_id}")
+            
+            # Update the existing payment record for the refund
+            try:
+                # Store the original payment details in transaction_details
+                payment.transaction_details = {
+                    **payment.transaction_details,
+                    'refund_details': {
+                        'refund_amount': float(refund_amount),
+                        'refund_reason': request.data.get('reason', 'Refund requested'),
+                        'processed_by': request.user.id if request.user.is_authenticated else None,
+                        'processed_at': timezone.now().isoformat(),
+                        'original_payment_amount': float(payment.amount)
+                    },
+                    'refunded': True,
+                    'refunded_at': timezone.now().isoformat()
+                }
+                
+                # Update payment status to REFUNDED
+                payment.status = 'REFUNDED'
+                payment.save(update_fields=['status', 'transaction_details'])
+                
+                logger.info(f"[REFUND] Updated payment {payment.payment_id} with refund details")
+                
+                # Update sale status
+                logger.info(f"[REFUND] Updating sale status for sale {payment.sale_id}")
+                self._update_sale_status(payment.sale)
+                
+                # Return the updated payment details
+                serializer = self.get_serializer(payment)
+                logger.info(f"[REFUND] Refund completed successfully - Payment ID: {payment.payment_id}")
+                logger.info("=" * 80)
+                return Response(serializer.data, status=status.HTTP_200_OK)
+                
+            except Exception as e:
+                logger.error(f"[REFUND] Error creating refund record: {str(e)}", exc_info=True)
+                raise
+            
+        except Payment.DoesNotExist:
+            return Response(
+                {'detail': 'Payment not found.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        except Exception as e:
+            return Response(
+                {'detail': str(e)},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
+    def _update_sale_status(self, sale):
+        """
+        Update the sale status based on payment statuses.
+        """
+        payments = sale.payment_set.all()
+        total_paid = sum(p.amount for p in payments if p.status == 'COMPLETED' and p.amount > 0)
+        total_refunded = abs(sum(p.amount for p in payments if p.status == 'COMPLETED' and p.amount < 0))
+        
+        if total_paid <= 0:
+            sale.status = 'UNPAID'
+        elif total_paid >= sale.total_amount and total_refunded == 0:
+            sale.status = 'PAID'
+        elif total_refunded >= total_paid:
+            sale.status = 'REFUNDED'
+        else:
+            sale.status = 'PARTIALLY_REFUNDED'
+        
+        sale.updated_at = timezone.now()
+        sale.save(update_fields=['status', 'updated_at'])
+
     @action(detail=False, methods=['get'])
     def payment_summary(self, request):
         today = timezone.now().date()

@@ -23,17 +23,30 @@ class Supplier(models.Model):
 
 class Purchase(models.Model):
     purchase_id = models.AutoField(primary_key=True)
-    supplier = models.ForeignKey(Supplier, on_delete=models.CASCADE)
-    purchase_date = models.DateField()
-    status = models.CharField(max_length=100)
-    total_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    supplier = models.ForeignKey(Supplier, on_delete=models.CASCADE, related_name='purchases')
+    purchase_date = models.DateField(null=True)
+    expected_delivery_date = models.DateField(null=True)
+    status = models.CharField(max_length=100, choices=[
+        ('draft', 'Draft'),
+        ('pending', 'Pending'),
+        ('approved', 'Approved'),
+        ('ordered', 'Ordered'),
+        ('received', 'Received'),
+        ('cancelled', 'Cancelled')
+    ], default='draft')
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    notes = models.TextField(blank=True, null=True)
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='created_purchases')
+    approved_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='approved_purchases')
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         db_table = 'purchases'
 
 class PurchaseItem(models.Model):
     purchase_item_id = models.AutoField(primary_key=True)
-    purchase = models.ForeignKey(Purchase, on_delete=models.CASCADE)
+    purchase = models.ForeignKey(Purchase, on_delete=models.CASCADE, related_name='items')
     item = models.ForeignKey(Item, on_delete=models.CASCADE)
     ordered_quantity = models.IntegerField()
     received_quantity = models.IntegerField()
