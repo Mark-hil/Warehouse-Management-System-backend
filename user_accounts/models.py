@@ -31,6 +31,14 @@ class User(AbstractBaseUser, PermissionsMixin):
         choices=Roles.choices,
         default=Roles.TEAM_LEAD
     )
+    assigned_warehouse = models.ForeignKey(
+        'inventory_management.Warehouse', 
+        on_delete=models.SET_NULL, 
+        null=True, 
+        blank=True,
+        related_name='assigned_users'
+    )
+    # Keeping assigned_branch for backward compatibility
     assigned_branch = models.CharField(max_length=255, null=True, blank=True)
     created_at = models.DateTimeField(default=timezone.now)
     is_active = models.BooleanField(default=True)

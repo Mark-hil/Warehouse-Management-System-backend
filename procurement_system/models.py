@@ -14,6 +14,7 @@ class Supplier(models.Model):
     state = models.CharField(max_length=100, default='')
     zip_code = models.CharField(max_length=20, default='')
     country = models.CharField(max_length=100, default='')
+    items_supplied = models.ManyToManyField(Item)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(default=timezone.now)

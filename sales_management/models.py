@@ -17,17 +17,61 @@ class Customer(models.Model):
         db_table = 'customers'
 
 class Sale(models.Model):
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('partially_paid', 'Partially Paid'),
+        ('paid', 'Paid'),
+        ('cancelled', 'Cancelled'),
+        ('refunded', 'Refunded'),
+    ]
+    
     sale_id = models.AutoField(primary_key=True)
     store = models.ForeignKey(StoreDim, on_delete=models.CASCADE)
-    customer = models.ForeignKey(Customer, on_delete=models.CASCADE)
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name='sales')
     sale_date = models.DateField()
     total_amount = models.DecimalField(max_digits=12, decimal_places=2)
-    status = models.CharField(max_length=100)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         db_table = 'sales'
+        ordering = ['-sale_date', '-created_at']
+    
+    def __str__(self):
+        return f'Sale #{self.sale_id} - {self.get_status_display()} - ${self.total_amount}'
+    
+    @property
+    def total_paid(self):
+        """Calculate the total amount paid for this sale."""
+        from django.db.models import Sum
+        result = self.payment_set.aggregate(total=Sum('amount'))
+        return result['total'] or 0
+    
+    @property
+    def balance_due(self):
+        """Calculate the remaining balance for this sale."""
+        return max(0, self.total_amount - self.total_paid)
+    
+    @property
+    def payment_status(self):
+        """Get the payment status based on payments."""
+        if self.status in ['cancelled', 'refunded']:
+            return self.status
+            
+        if self.total_paid >= self.total_amount:
+            return 'paid'
+        elif self.total_paid > 0:
+            return 'partially_paid'
+        return 'pending'
+    
+    def update_status_based_on_payments(self):
+        """Update the sale status based on payment amounts."""
+        new_status = self.payment_status
+        if new_status != self.status:
+            self.status = new_status
+            self.save(update_fields=['status', 'updated_at'])
+        return new_status
 
 class SaleItem(models.Model):
     sale_item_id = models.AutoField(primary_key=True)
@@ -58,13 +102,20 @@ class Payment(models.Model):
     ]
 
     payment_id = models.AutoField(primary_key=True)
-    sale = models.ForeignKey(Sale, on_delete=models.CASCADE)
+    sale = models.ForeignKey(Sale, on_delete=models.CASCADE, related_name='payments')
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     payment_date = models.DateTimeField(auto_now_add=True)
     payment_method = models.CharField(max_length=100, choices=PAYMENT_METHODS)
     status = models.CharField(max_length=100, choices=PAYMENT_STATUS)
     reference_number = models.CharField(max_length=255, unique=True)
     transaction_details = models.JSONField(null=True, blank=True)
+    
+    class Meta:
+        db_table = 'payments'
+        ordering = ['-payment_date']
+    
+    def __str__(self):
+        return f'Payment #{self.payment_id} - ${self.amount} - {self.get_status_display()}'
 
     class Meta:
         db_table = 'payments'

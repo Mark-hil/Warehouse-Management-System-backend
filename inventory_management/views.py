@@ -1,3 +1,4 @@
+from django.db import transaction
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -64,12 +65,42 @@ class ItemViewSet(viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         print('Received data:', request.data)
-        serializer = self.get_serializer(data=request.data)
+        data = request.data.copy()
+        quantity = data.pop('quantity', None)
+        warehouse_id = data.pop('warehouseId', None)
+        
+        serializer = self.get_serializer(data=data)
         if not serializer.is_valid():
             print('Validation errors:', serializer.errors)
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
         
-        self.perform_create(serializer)
+        with transaction.atomic():
+            # Create the item first
+            self.perform_create(serializer)
+            item = serializer.instance
+            
+            # If quantity and warehouse_id are provided, create inventory record
+            if quantity is not None and warehouse_id is not None:
+                try:
+                    warehouse = Warehouse.objects.get(pk=warehouse_id)
+                    Inventory.objects.create(
+                        item=item,
+                        warehouse=warehouse,
+                        available_quantity=quantity,
+                        minimum_quantity=0  # Default minimum quantity
+                    )
+                except Warehouse.DoesNotExist:
+                    return Response(
+                        {'warehouseId': 'Warehouse not found'}, 
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+                except Exception as e:
+                    print('Error creating inventory record:', str(e))
+                    return Response(
+                        {'detail': 'Error creating inventory record'},
+                        status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                    )
+        
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     def update(self, request, *args, **kwargs):
@@ -143,6 +174,11 @@ class InventoryViewSet(viewsets.ModelViewSet):
     queryset = Inventory.objects.all()
     serializer_class = InventorySerializer
     permission_classes = [permissions.IsAuthenticated]
+    
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context['include_total_value'] = True
+        return context
 
     def list(self, request, *args, **kwargs):
         try:

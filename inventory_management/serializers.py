@@ -5,7 +5,22 @@ class CategorySerializer(serializers.ModelSerializer):
     item_count = serializers.SerializerMethodField()
 
     def get_item_count(self, obj):
-        return obj.items.count()
+        # Calculate the total quantity of items in this category across all warehouses
+        from django.db.models import Sum, Q
+        
+        # Get all items in this category
+        items_in_category = obj.items.all()
+        
+        # If no items in category, return 0
+        if not items_in_category.exists():
+            return 0
+            
+        # Get the sum of available quantities for all items in this category
+        total_quantity = Inventory.objects.filter(
+            item__in=items_in_category
+        ).aggregate(total=Sum('available_quantity'))['total']
+        
+        return total_quantity if total_quantity is not None else 0
 
     class Meta:
         model = Category
@@ -22,10 +37,22 @@ class ItemSerializer(serializers.ModelSerializer):
         required=False,
         allow_null=True
     )
+    total_quantity = serializers.SerializerMethodField()
+    total_value = serializers.SerializerMethodField()
+
+    def get_total_quantity(self, obj):
+        from django.db.models import Sum
+        total = obj.inventory_set.aggregate(total=Sum('available_quantity'))['total']
+        return total if total is not None else 0
+        
+    def get_total_value(self, obj):
+        from django.db.models import Sum
+        total_qty = self.get_total_quantity(obj)
+        return float(obj.unit_price) * total_qty if total_qty else 0
 
     class Meta:
         model = Item
-        fields = ['item_id', 'name', 'description', 'unitPrice', 'unitMeasurement', 'category', 'categoryId']
+        fields = ['item_id', 'name', 'description', 'unitPrice', 'unitMeasurement', 'category', 'categoryId', 'total_quantity', 'total_value']
 
 class WarehouseSerializer(serializers.ModelSerializer):
     current_capacity = serializers.IntegerField(read_only=True)
@@ -56,10 +83,15 @@ class DistributionSerializer(serializers.ModelSerializer):
 class InventorySerializer(serializers.ModelSerializer):
     item = ItemSerializer(read_only=True)
     warehouse = WarehouseSerializer(read_only=True)
+    total_value = serializers.SerializerMethodField()
+    
+    def get_total_value(self, obj):
+        # Calculate total value for this inventory item
+        return float(obj.available_quantity) * float(obj.item.unit_price) if obj.available_quantity and obj.item.unit_price else 0
 
     class Meta:
         model = Inventory
-        fields = ['inventory_id', 'warehouse', 'item', 'available_quantity', 'minimum_quantity']
+        fields = ['inventory_id', 'warehouse', 'item', 'available_quantity', 'minimum_quantity', 'total_value']
 
 class InventoryAuditSerializer(serializers.ModelSerializer):
     class Meta:

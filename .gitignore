@@ -31,3 +31,5 @@ frontend/.venv
 frontend/node_modules
 frontend/package-lock.json
 .bot
+
+look at the categories.tsx very well so that you can used it for the report and look at the items.tsx very well so that you can used it for the report

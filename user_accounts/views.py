@@ -1,54 +1,91 @@
-from rest_framework import viewsets, permissions
+from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.db import models
 from .models import User, Permission, Notification
 from .serializers import UserSerializer, PermissionSerializer, NotificationSerializer
-
-from rest_framework.exceptions import PermissionDenied
+from .permissions import HasRolePermission, HasPermission
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from django.contrib.auth.hashers import make_password
 
 class UserViewSet(viewsets.ModelViewSet):
     queryset = User.objects.all()
     serializer_class = UserSerializer
+    permission_classes = [permissions.IsAuthenticated]
 
     def get_permissions(self):
-        if self.action in ['me', 'list', 'dashboard_stats']:
-            permission_classes = [permissions.IsAuthenticated]
-        elif self.action in ['create', 'update', 'partial_update', 'destroy']:
-            permission_classes = [permissions.IsAuthenticated]
-        else:
-            permission_classes = [permissions.IsAuthenticated]
-        return [permission() for permission in permission_classes]
+        """
+        Instantiates and returns the list of permissions that this view requires.
+        """
+        if self.action == 'create':
+            # Only admin can create users
+            return [HasRolePermission(['admin'])]
+        elif self.action in ['update', 'partial_update', 'destroy']:
+            # Only admin can update/delete users
+            return [HasRolePermission(['admin'])]
+        elif self.action == 'me':
+            # Any authenticated user can access their own profile
+            return [permissions.IsAuthenticated()]
+        return [permission() for permission in self.permission_classes]
     
-    def check_permissions(self, request):
-        super().check_permissions(request)
+    def get_queryset(self):
+        """
+        Filter the queryset based on the user's role and permissions.
+        """
+        user = self.request.user
+        queryset = super().get_queryset()
         
-        # Allow users to access their own data and dashboard stats
-        if self.action in ['me', 'dashboard_stats']:
-            return
+        # Admin can see all users
+        if user.is_admin or user.is_superuser:
+            return queryset
             
-        user = request.user
-        if not user.is_authenticated:
-            raise PermissionDenied('Authentication required')
-
-        # Admin can do everything
-        if user.is_admin:
-            return
-
-        # Warehouse managers can view users
-        if self.action == 'list' and user.is_warehouse_manager:
-            return
-
-        # Team leads can only view their team members
-        if self.action == 'list' and user.is_team_lead:
-            self.queryset = self.queryset.filter(assigned_branch=user.assigned_branch)
-            return
-
-        # Approvers can view users for approval purposes
-        if self.action == 'list' and user.is_approver:
-            return
-
-        raise PermissionDenied('You do not have permission to perform this action')
+        # Warehouse managers can see users in their assigned warehouse
+        if user.is_warehouse_manager and user.assigned_warehouse:
+            return queryset.filter(assigned_warehouse=user.assigned_warehouse)
+            
+        # Team leads can see users in their assigned warehouse
+        if user.is_team_lead and user.assigned_warehouse:
+            return queryset.filter(
+                assigned_warehouse=user.assigned_warehouse,
+                role__in=[User.Roles.TEAM_LEAD, User.Roles.APPROVER]
+            )
+            
+        # Approvers can see users in their assigned warehouse
+        if user.is_approver:
+            return queryset.filter(assigned_branch=user.assigned_branch)
+            
+        # Default: users can only see themselves
+        return queryset.filter(id=user.id)
+        
+    def create(self, request, *args, **kwargs):
+        """
+        Create a new user with the provided data.
+        Only admins can create users.
+        """
+        # Ensure the user has permission to create users
+        if not request.user.is_admin:
+            return Response(
+                {'error': 'You do not have permission to create users'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+            
+        # The password will be handled by the serializer
+        return super().create(request, *args, **kwargs)
+        
+    def update(self, request, *args, **kwargs):
+        """
+        Update a user's information.
+        Only admins can update users.
+        """
+        # Ensure the user has permission to update users
+        if not request.user.is_admin and request.user.id != int(kwargs.get('pk')):
+            return Response(
+                {'error': 'You can only update your own profile'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+            
+        # Password will be handled by the serializer
+        return super().update(request, *args, **kwargs)
 
     @action(detail=False, methods=['get'], url_path='me')
     def me(self, request):
