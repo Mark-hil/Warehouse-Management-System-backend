@@ -8,4 +8,5 @@ router.register(r'maintenance', views.MaintenanceHistoryViewSet)
 
 urlpatterns = [
     path('', include(router.urls)),
+    path('procurement/reports/', views.ProcurementReportView.as_view({'get': 'metrics'}), name='procurement-reports-metrics'),
 ]
